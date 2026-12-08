@@ -140,6 +140,10 @@ func (m *Manager) StartPairing(numberID string) error {
 					session.mu.Unlock()
 				}
 			} else {
+				// e.g. err-client-outdated: whatsmeow must be upgraded before WhatsApp serves a QR again
+				if evt.Event != "success" {
+					log.Printf("[%s] QR pairing ended: %s %v", numberID, evt.Event, evt.Error)
+				}
 				session.mu.Lock()
 				session.QR = ""
 				session.mu.Unlock()
