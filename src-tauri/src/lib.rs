@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Default)]
 pub struct AppState {
@@ -243,16 +243,19 @@ fn project_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// The gateway program the app runs and installs as a service: the dev sidecar,
-/// then one next to the app executable (bundled build), then a root build.
+/// The gateway program the app runs and installs as a service: the one bundled next to the app
+/// executable. A dev build prefers the freshly built sidecar, then a root build. A release build
+/// never looks in the source tree: on the build machine it holds whatever was compiled last.
 fn gateway_binary() -> Option<PathBuf> {
-    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let sidecar = if cfg!(windows) { "gateway-x86_64-pc-windows-msvc.exe" } else { "gateway" };
-    let mut candidates = vec![crate_dir.join("binaries").join(sidecar)];
+    let mut candidates = Vec::new();
+    if cfg!(debug_assertions) {
+        let sidecar = if cfg!(windows) { "gateway-x86_64-pc-windows-msvc.exe" } else { "gateway" };
+        candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries").join(sidecar));
+        candidates.push(project_root().join("gateway.exe"));
+    }
     if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
         candidates.push(dir.join(if cfg!(windows) { "gateway.exe" } else { "gateway" }));
     }
-    candidates.push(project_root().join("gateway.exe"));
     candidates.into_iter().find(|p| p.exists())
 }
 
@@ -788,6 +791,30 @@ pub fn run() {
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_process::init())
         .manage(AppState::default())
+        .setup(|app| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_title(&format!("Febran WhatsApp Gateway Node v{}", env!("CARGO_PKG_VERSION")));
+            }
+            // A gateway left running by an earlier copy of the app (one the installer closed, or a
+            // previous version) keeps the port and answers in place of this version's gateway.
+            // start_gateway clears such strays first, so the running gateway is always this one.
+            #[cfg(windows)]
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let installed = tauri::async_runtime::spawn_blocking(winsvc::status)
+                        .await
+                        .ok()
+                        .and_then(|r| r.ok())
+                        .map(|s| s.installed)
+                        .unwrap_or(false);
+                    if !installed {
+                        let _ = start_gateway(handle.clone(), handle.state()).await;
+                    }
+                });
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_config,
             save_config,
