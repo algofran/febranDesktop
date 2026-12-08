@@ -1,6 +1,6 @@
 {
   "name": "febran-desktop",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Febran WA Gateway Desktop Application & Node Server",
   "private": true,
   "type": "module",
